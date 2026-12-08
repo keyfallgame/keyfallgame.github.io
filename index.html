@@ -3989,7 +3989,7 @@ const PRESSURES = [
   ['Brown', 'Words arrive at uneven gaps.', '#b07a4f'],
   ['Black', 'Rarer words show up.', '#d6d6d6'],
   ['Yellow', 'A virus every 15 words, and bad ones can come back to back.', '#f4c430'],
-  ['Clear', 'Letters erode away as words near the bottom.', '#9fe6f5'],
+  ['Clear', 'One word in four is glass. Its letters erode away as it nears the bottom.', '#9fe6f5'],
   ['Silver', 'Words fall 10% faster.', '#b8c4d0'],
   ['Blue', 'Every miss drops an extra word.', '#4f8ff7'],
   ['Navy', "Trust your fingers. You won't see what you type.", '#3b5bdb'],
@@ -8666,6 +8666,7 @@ function newRun(level) {
     char: G.char,
     level,
     grudge: {},
+    survived: [], // hard words you typed on night 11 and night 12 phases 1-3: they top up a short Last Stand deck (v351)
     cr: { lv: {}, spaces: 0, backs: 0, fell: 0, low: null },
     strikesOn: !!G.strikes && (G.pres || 0) >= 2,
     strikes: 0,
@@ -8914,11 +8915,23 @@ function grudge(word) {
     if (!E.deck.includes(word)) E.deck.splice(Math.floor(Math.random() * (E.deck.length + 1)), 0, word);
   }
 }
+const LS_MIN = 20; // smallest Last Stand deck (v351)
 function pickGrudge(onScreen) {
   // shuffled once when Last Stand starts, then drawn in order, each word once
   if (!G.lvl.lsDeck) {
     const d = Object.keys(G.run.grudge);
     G.run.cr.deck = d.length;
+    // a clean run leaves a short deck and Last Stand turns easy (v351): top it up to LS_MIN with the hardest words
+    // you typed on night 11 and night 12 phases 1-3, the words that almost got you. Same red tint; the credits count only real mistakes.
+    if (d.length < LS_MIN) {
+      const have = new Set(d),
+        top = [...new Set(G.run.survived || [])]
+          .filter(w => !have.has(w))
+          .sort((a, b) => strainCost(b) - strainCost(a))
+          .slice(0, LS_MIN - d.length);
+      d.push(...top);
+      G.lvl.lsExtra = new Set(top);
+    }
     for (let i = d.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [d[i], d[j]] = [d[j], d[i]];
@@ -8985,8 +8998,10 @@ function spawn() {
   } // one green word in 50 everywhere, bosses included
   const w = makeWord(text, L, drill);
   w.green = green;
+  if (!drill && !L.fn && !green && pOn(5) && Math.random() < 0.25) w.glass = true; // Clear (v347): one word in four is glass and erodes
   w.w = measure(w);
-  if (!drill && L.phases && G.lvl.phase === L.phases.length - 1 && G.run.grudge[text]) w.grudge = true;
+  if (!drill && L.phases && G.lvl.phase === L.phases.length - 1 && (G.run.grudge[text] || (G.lvl.lsExtra && G.lvl.lsExtra.has(text))))
+    w.grudge = true;
   if (!drill && L.endless && G.lvl.gword === text) {
     w.grudge = true;
     G.lvl.gword = null;
@@ -10404,6 +10419,8 @@ function submit() {
   M.streak++;
   M.bestStreak = Math.max(M.bestStreak, M.streak);
   if (!target.virus && r.dirty) grudge(target.text);
+  if (!target.virus && !target.boss && !target.green && !r.dirty && G.mode === 'play' && G.run && survivedNight())
+    r.survived.push(target.text); // candidates for topping up the Last Stand deck
   if (r.char === 'arsten' && r.strikesOn && !r.dirty && !errs) {
     r.charge = Math.min(15, (r.charge || 0) + 1);
     if (r.charge >= 15 && r.strikes > 0) {
@@ -10551,6 +10568,22 @@ const breathCost = w => {
     }
   }
   return c / w.length;
+};
+// night 11 and night 12 before Last Stand: the words typed there can top up the Last Stand deck
+const survivedNight = () => {
+  const L = G.lvl.cfg;
+  return !L.endless && !L.fn && (L.n === 11 || (L.n === 12 && !!L.phases && (G.lvl.phase || 0) < L.phases.length - 1));
+};
+// how hard a whole word is on the hands (v351): the key cost above times the length, plus one-hand runs, which wear you out
+// as they grow: each letter past the second in a run on one hand adds 0.3 x (its place in the run - 2). An either-hand B breaks runs.
+const strainCost = w => {
+  let x = 0,
+    r = 1;
+  for (let i = 1; i < w.length; i++) {
+    r = hand(w[i]) === hand(w[i - 1]) && hand(w[i]) !== 2 ? r + 1 : 1;
+    if (r >= 3) x += 0.3 * (r - 2);
+  }
+  return breathCost(w) * w.length + x;
 };
 // the final word is a 15+ letter word from beyond the common list (wordfreq top 300k, dictionary-checked, no -ization/-tion/-ally/-ment/-ness/-ity/un-/inter-/under-/over-),
 // ranked per layout by how many of the level 9-11 traps it packs per letter: same-finger pairs + the L9 reach letters + the L11 hand/pinky load
@@ -11638,7 +11671,7 @@ function render() {
   const fuzzyLock = !lock && fzb ? fzb.w : null;
   if (fuzzyLock) lock = fuzzyLock; // Neio / Mutation: a word within the typo budget stays locked
   const inv = G.mode === 'play' && vOn('inversion');
-  const fade = pOn(5) && G.mode === 'play' && !G.lvl.ascent; // Clear: from 40% of the way down letters vanish one by one in a random order per word, all gone at 75%; gaps stay blank, typed letters stay, boxes stay
+  const fade = pOn(5) && G.mode === 'play' && !G.lvl.ascent; // Clear: glass words (1 in 4, v347) lose letters from 40% of the way down, one by one in a random order per word, all gone at 75%; gaps stay blank, typed letters stay, boxes stay
   ctx.save();
   for (const w of G.paused ? [] : G.words) {
     // words are hidden while paused, so a pause can't be used to plan
@@ -11655,10 +11688,13 @@ function render() {
             ? '#0f2738'
             : w.virus
               ? '#3a200f'
-              : `rgba(23,29,48,${0.78})`;
+              : w.glass && fade
+                ? 'rgba(28,62,74,0.62)'
+                : `rgba(23,29,48,${0.78})`;
     roundRect(b.x, b.y, b.w, b.h, 6);
     ctx.fill();
-    ctx.lineWidth = w.green || w.virus || w.vax ? 2 : 1;
+    if (w.glass && fade) drawGlass(b); // v348: glass needs a texture, not just a tint
+    ctx.lineWidth = w.green || w.virus || w.vax || (w.glass && fade) ? 2 : 1;
     ctx.strokeStyle = w.breath
       ? '#f6c27a'
       : w.gold
@@ -11671,9 +11707,11 @@ function render() {
               ? '#7cc8f5'
               : w.virus
                 ? VCOL
-                : danger > 0
-                  ? `rgba(239,100,97,${0.25 + 0.6 * danger})`
-                  : '#29314a';
+                : w.glass && fade
+                  ? `rgba(159,230,245,${0.55 + 0.4 * danger})`
+                  : danger > 0
+                    ? `rgba(239,100,97,${0.25 + 0.6 * danger})`
+                    : '#29314a';
     if (w.green || w.vax) ctx.setLineDash([5, 3]);
     else if (w.virus) ctx.setLineDash([2, 3]);
     roundRect(b.x, b.y, b.w, b.h, 6);
@@ -11738,7 +11776,8 @@ function render() {
       ctx.font = `500 ${FS}px 'IBM Plex Mono',ui-monospace,monospace`;
     }
     let gone = null;
-    if (fade) {
+    if (fade && w.glass && !vOn('haze')) {
+      // v349: no erosion under Haze; fog over the top plus erosion below left glass words unreadable the whole way down
       const n = w.text.length,
         f = Math.max(0, Math.min(1, ((b.y + b.h / 2) / H - 0.4) / 0.35)),
         k = Math.floor(f * n + 1e-9);
@@ -11782,7 +11821,9 @@ function render() {
                 ? VCOL
                 : w.grudge
                   ? '#f0a8a4'
-                  : '#ebe6d6';
+                  : w.glass && fade
+                    ? '#d6f5fb'
+                    : '#ebe6d6';
     if (gone) {
       const cw = ctx.measureText('m').width;
       for (let i = pre; i < w.text.length; i++) if (!gone.has(i)) ctx.fillText(w.text[i], x + (i - pre) * cw, y);
@@ -12095,6 +12136,40 @@ function drawLock(b, pr) {
     corners(3 + 12 * (1 - pr), Math.min(10, b.h * 0.4));
   }
   ctx.restore();
+}
+function drawGlass(b) {
+  // Clear glass word: a pane of glass. Two diagonal sheen streaks, a bright top edge, a frosted lower half, an inner rim
+  ctx.save();
+  roundRect(b.x, b.y, b.w, b.h, 6);
+  ctx.clip();
+  const fr = ctx.createLinearGradient(0, b.y, 0, b.y + b.h);
+  fr.addColorStop(0, 'rgba(210,245,255,0.16)');
+  fr.addColorStop(0.45, 'rgba(210,245,255,0.04)');
+  fr.addColorStop(1, 'rgba(210,245,255,0.12)');
+  ctx.fillStyle = fr;
+  ctx.fillRect(b.x, b.y, b.w, b.h);
+  ctx.fillStyle = 'rgba(235,252,255,0.2)';
+  const s = b.h * 0.9,
+    x0 = b.x + b.w * 0.18;
+  for (const [dx, wd] of [
+    [0, b.h * 0.42],
+    [b.h * 0.7, b.h * 0.16],
+  ]) {
+    ctx.beginPath();
+    ctx.moveTo(x0 + dx, b.y + b.h);
+    ctx.lineTo(x0 + dx + s, b.y);
+    ctx.lineTo(x0 + dx + s + wd, b.y);
+    ctx.lineTo(x0 + dx + wd, b.y + b.h);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(240,253,255,0.55)';
+  ctx.fillRect(b.x + 4, b.y + 1.5, b.w - 8, 1.2);
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(200,245,255,0.35)';
+  ctx.lineWidth = 1;
+  roundRect(b.x + 2.5, b.y + 2.5, b.w - 5, b.h - 5, 4);
+  ctx.stroke();
 }
 // ---------- per-level backdrop ----------
 // every level is one night over the same city, dusk to dawn. Groups follow the music:
