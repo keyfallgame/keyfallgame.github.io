@@ -6512,6 +6512,17 @@ if (!save.clr) {
   for (const k in save.pressure) save.clr[k] = [save.pressure[k], (save.medal[k] || 0) >= 3 ? 0 : -1];
   for (const k in save.medal) if (!save.clr[k] && save.medal[k] >= 3) save.clr[k] = [0, 0];
 }
+if (!store.get(LK('clr9'), false)) {
+  // v352: nights 9-12 now count for the Night 8 plaque. The switch unlocks already hold the highest switch cleared on
+  // night 8 or later, so lift each Night 8 plaque to that once (skipped after Unlock everything, which fakes the unlocks)
+  if (!save.filesOpen)
+    for (const k in save.pressure) {
+      const c = save.clr[k] || (save.clr[k] = [-1, -1]);
+      if (save.pressure[k] > c[0]) c[0] = save.pressure[k];
+    }
+  store.set(LK('clr9'), true);
+  store.set(LK('clr'), save.clr);
+}
 const keyStats = store.get(LK('keyStats'), {}); // letter -> [hits, misses]
 function persist() {
   store.set(LK('maxReached'), save.maxReached);
@@ -9438,14 +9449,14 @@ function levelCleared() {
       save.medal[r.char] = t;
       persist();
     }
-    // the character card shows the highest switch beaten on each boss night
-    const ci = L.n === 8 ? 0 : L.n === 12 ? 1 : -1;
-    if (ci >= 0 && !NODMG) {
+    // the character card shows the highest switch beaten on each boss night; clearing any night past 8 also counts
+    // for the Night 8 plaque (v352), since a run that starts at night 9 never meets night 8
+    if (L.n >= 8 && !NODMG) {
       const c = save.clr[r.char] || (save.clr[r.char] = [-1, -1]);
-      if (r.pressure > c[ci]) {
-        c[ci] = r.pressure;
-        persist();
-      }
+      let up = false;
+      if (r.pressure > c[0]) (c[0] = r.pressure), (up = true);
+      if (L.n === 12 && r.pressure > c[1]) (c[1] = r.pressure), (up = true);
+      if (up) persist();
     }
   }
   if (L.n === 12 && !G.lvl.ascent && r.strikesOn && r.startLevel === 1) {
