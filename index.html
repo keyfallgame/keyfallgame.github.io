@@ -2267,6 +2267,18 @@ h2 {
   fill: #e6eaef;
   opacity: 0.16;
 }
+/* v353: Amber and Amethyst stems are polished, like Silver: a metallic gradient with a bright band */
+.sw-amber .stem .cr {
+  fill: url(#amb);
+}
+.sw-amethyst .stem .cr {
+  fill: url(#ame);
+}
+.sw-amber .stem .gl,
+.sw-amethyst .stem .gl {
+  fill: #fff;
+  opacity: 0.14;
+}
 .cdiff {
   display: flex;
   align-items: center;
@@ -2423,6 +2435,7 @@ h2 {
   font-stretch: 100%;
   font-size: 13px;
   color: var(--mute);
+  white-space: nowrap; /* v353: "Score ×2.0" never splits beside Amethyst */
 }
 .pdetail .pr {
   margin-top: 6px;
@@ -3370,6 +3383,7 @@ h2 {
               <button class="btn ghost sm" id="devcred8">Credits L8</button>
               <button class="btn ghost sm" id="devcred12">Credits L12</button>
               <button class="btn ghost sm" id="devstand">Last Stand</button>
+              <button class="btn ghost sm" id="devam">12-5</button>
             </div>
             <div class="label" id="devmidiLab">Music</div>
             <div class="mcol" id="devmidiBox">
@@ -3993,7 +4007,10 @@ const PRESSURES = [
   ['Silver', 'Words fall 10% faster.', '#b8c4d0'],
   ['Blue', 'Every miss drops an extra word.', '#4f8ff7'],
   ['Navy', "Trust your fingers. You won't see what you type.", '#3b5bdb'],
+  ['Amber', 'Every word is the harder of two.', '#e8892b'], // v353: two words drawn, the one harder per letter falls; no tell
+  ['Amethyst', 'Dawn can wait.', '#9b5de5'], // v353: night 12 gets a fifth phase after Last Stand
 ];
+const TOP_SW = PRESSURES.length - 1;
 const MEDAL_TIPS = [
   null,
   'Bronze: cleared night 4',
@@ -4281,6 +4298,30 @@ function buildLevel(i, wide) {
 }
 const LEVELS = Array.from({ length: 12 }, (_, i) => buildLevel(i + 1));
 const LEVELS_WIDE = Array.from({ length: 12 }, (_, i) => buildLevel(i + 1, true)); // Black switch and up
+// v353: rank-aware hand strain. Rarer words count as harder: strain x (1 + 0.3 x log2(rank / 2500)) past rank 2,500
+const rankF = w => 1 + 0.3 * Math.max(0, Math.log2(((RANK.get(w) ?? WORDS.length) + 1) / 2500));
+const amberCost = w => (strainCost(w) / w.length) * rankF(w); // Amber: per letter, so it doesn't just favour long words
+// Amethyst: night 12 gets a fifth phase after Last Stand (12-5). Half grudge words (see pickGrudge), half night 12's five-part mix
+// keeping only the hardest quarter of each part by whole-word rank-aware strain, up to 12 letters. Same speed as Last Stand.
+// Built when the night starts, since strain depends on the layout and fingering picked.
+const AM_N = 40;
+function level12Am() {
+  const B = LEVELS_WIDE[11],
+    D = w => strainCost(w) * rankF(w);
+  const cats = B.cats.map(c => {
+    const s = c.pool
+      .filter(w => w.length <= 12)
+      .map(w => [w, D(w)])
+      .sort((a, b) => b[1] - a[1]);
+    return { p: c.p, pool: s.slice(0, Math.ceil(s.length / 4)).map(x => x[0]) };
+  });
+  const al = cats.reduce((s, c) => s + c.p * mean(c.pool), 0),
+    ph5 = { n: AM_N, name: 'Amethyst', cats, avgLen: al, wps: ((BOSS_WPM[3] * 5) / 60 / (al + 1)) * LAYOUT.adj[4] },
+    L = Object.assign({}, B, { phases: [...B.phases, ph5], am: true });
+  L.req = L.phases.reduce((s, p) => s + p.n, 0);
+  L.avgLen = L.phases.reduce((s, p) => s + p.n * p.avgLen, 0) / L.req;
+  return L;
+}
 // ---------- Endless: opens by clearing level 12 on the layout. Waves of 40 words, a quarter each from the level 8, 9, 10 and 11 sets,
 // starting at level 12's first speed and +3 WPM a wave. Every fourth wave is a boss wave: a night 4, night 8 or Last Stand echo (each once before any repeats), ending on a one-breath word.
 const END_N = 40,
@@ -4360,7 +4401,7 @@ function nextWave() {
   endWave(E.wave + 1);
   G.lvl.correct = 0;
   G.lvl.breath = null;
-  G.lvl.lullUntil = G.t + 2.2;
+  G.lvl.lullUntil = 0; // no extra break: the clear-the-screen wait already is one (v353)
   G.lvl.spawnT = 0;
   banner(`Wave ${E.wave}`, 2);
   SFX.clearCall();
@@ -6450,11 +6491,18 @@ function buildFn(id, d) {
 // scoring: each level has a fixed pot. 70% is split evenly over its required words, the rest is paid by grade (gradeOf),
 // from the typed rate = words destroyed / (destroyed + dropped); green words count (they hurt when they land), viruses, vaccinated, backfire and Ascent words don't.
 const POT_BASE = [120, 210, 330, 470, 670, 900, 1200, 1530, 1930, 2400, 3000, 4000],
-  MAX_SCORE = 100000; // a full run on Navy with S+ on every night scores exactly this
+  MAX_SCORE = 100000; // a full run on the top switch (Amethyst) with S+ on every night scores exactly this
 const POT = (() => {
-  // pots keep their proportions and are scaled so the perfect Navy run lands on MAX_SCORE:
-  // per night 70% word shares + the boss word's 3 extra shares + 40% for S+, all times 1.8 for Navy
-  const raw = LEVELS_WIDE.reduce((t, L, i) => t + POT_BASE[i] * (0.7 * (1 + (L.n % 4 ? 0 : 3 / L.req)) + 0.4) * 1.8, 0);
+  // pots keep their proportions and are scaled so the perfect run on the top switch lands on MAX_SCORE (v353):
+  // per night 70% word shares + the night 4/8 final word's 3 extra shares + Amethyst's 40 extra on night 12 + 40% for S+, all times the top switch's multiplier (2.0 for Amethyst)
+  const raw = LEVELS_WIDE.reduce(
+    (t, L, i) =>
+      t +
+      POT_BASE[i] *
+        (0.7 * (1 + (L.n === 4 || L.n === 8 ? 3 / L.req : 0) + (L.n === 12 ? AM_N / L.req : 0)) + 0.4) *
+        (1 + 0.1 * TOP_SW), // night 12's last word scores nothing, so only 4 and 8 add boss shares; Amethyst adds 12-5's 40 shares
+    0
+  );
   return POT_BASE.map(p => (p * MAX_SCORE) / raw);
 })();
 const countable = w => !w.virus && !w.backfire && !w.vax && !w.rise;
@@ -8917,6 +8965,7 @@ function grudge(word) {
   const r = G.run;
   if (!r || G.mode !== 'play' || G.lvl.cfg.n < 7) return;
   r.grudge[word] = (r.grudge[word] || 0) + 1;
+  if (G.lvl.cfg.phases && G.lvl.phase === 3) (G.lvl.lsMiss || (G.lvl.lsMiss = new Set())).add(word); // missed in Last Stand: back in 12-5 (Amethyst)
   const L = G.lvl.cfg,
     E = G.lvl.ew;
   if (L.endless && E) {
@@ -8927,7 +8976,32 @@ function grudge(word) {
   }
 }
 const LS_MIN = 20; // smallest Last Stand deck (v351)
+// the hardest words you typed on night 11 and night 12 phases 1-3, minus the ones in `have`
+const survivedTop = (have, n) =>
+  [...new Set(G.run.survived || [])]
+    .filter(w => !have.has(w))
+    .sort((a, b) => strainCost(b) - strainCost(a))
+    .slice(0, n);
 function pickGrudge(onScreen) {
+  // 12-5 (Amethyst, v353): the words Last Stand didn't get to, plus every word you missed during Last Stand, topped up the same way
+  if (G.lvl.phase >= 4) {
+    if (!G.lvl.amDeck) {
+      const d = [...new Set([...(G.lvl.lsDeck || []), ...(G.lvl.lsMiss || [])])];
+      if (d.length < LS_MIN) {
+        const top = survivedTop(new Set([...d, ...(G.lvl.lsUsed || [])]), LS_MIN - d.length);
+        d.push(...top);
+        G.lvl.lsExtra = new Set([...(G.lvl.lsExtra || []), ...top]);
+      }
+      for (let i = d.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [d[i], d[j]] = [d[j], d[i]];
+      }
+      G.lvl.amDeck = d;
+    }
+    const d = G.lvl.amDeck,
+      i = d.findIndex(w => !onScreen.has(w));
+    return i < 0 ? null : d.splice(i, 1)[0];
+  }
   // shuffled once when Last Stand starts, then drawn in order, each word once
   if (!G.lvl.lsDeck) {
     const d = Object.keys(G.run.grudge);
@@ -8935,11 +9009,7 @@ function pickGrudge(onScreen) {
     // a clean run leaves a short deck and Last Stand turns easy (v351): top it up to LS_MIN with the hardest words
     // you typed on night 11 and night 12 phases 1-3, the words that almost got you. Same red tint; the credits count only real mistakes.
     if (d.length < LS_MIN) {
-      const have = new Set(d),
-        top = [...new Set(G.run.survived || [])]
-          .filter(w => !have.has(w))
-          .sort((a, b) => strainCost(b) - strainCost(a))
-          .slice(0, LS_MIN - d.length);
+      const top = survivedTop(new Set(d), LS_MIN - d.length);
       d.push(...top);
       G.lvl.lsExtra = new Set(top);
     }
@@ -8948,6 +9018,7 @@ function pickGrudge(onScreen) {
       [d[i], d[j]] = [d[j], d[i]];
     }
     G.lvl.lsDeck = d;
+    G.lvl.lsUsed = new Set(d); // so 12-5's top-up doesn't repeat them
   }
   const d = G.lvl.lsDeck,
     i = d.findIndex(w => !onScreen.has(w));
@@ -8956,7 +9027,7 @@ function pickGrudge(onScreen) {
 function pickWord(L, drill) {
   const onScreen = new Set(G.words.map(w => w.text));
   // Last Stand: every other word comes from your mistakes, the rest from the normal mix
-  if (!drill && L.phases && G.lvl.phase === L.phases.length - 1 && (G.lvl.lsN = (G.lvl.lsN || 0) + 1) % 2 === 1) {
+  if (!drill && L.phases && G.lvl.phase >= 3 && (G.lvl.lsN = (G.lvl.lsN || 0) + 1) % 2 === 1) {
     const g = pickGrudge(onScreen);
     if (g) return g;
   }
@@ -8968,7 +9039,7 @@ function pickWord(L, drill) {
       if (i >= 0) return (G.lvl.gword = E.deck.splice(i, 1)[0]);
     }
   }
-  for (let tries = 0; tries < 30; tries++) {
+  const draw = () => {
     let w;
     if (drill) w = L.newPool[Math.floor(Math.random() * L.newPool.length)];
     else if (L.newPool.length && L.newPool.length < L.pool.length && !(L.mini && G.lvl.rv) && Math.random() < 1 / 3)
@@ -8991,6 +9062,15 @@ function pickWord(L, drill) {
       }
       w = sampleWeighted(cat.pool);
     }
+    return w;
+  };
+  const amber = !drill && !L.fn && pOn(9); // Amber (v353): draw two, keep the one harder per letter; no tell on screen
+  for (let tries = 0; tries < 30; tries++) {
+    let w = draw();
+    if (amber) {
+      const w2 = draw();
+      if (w2 !== w && !onScreen.has(w2) && (onScreen.has(w) || amberCost(w2) > amberCost(w))) w = w2;
+    }
     if (!onScreen.has(w)) return w;
   }
   return null;
@@ -9011,7 +9091,7 @@ function spawn() {
   w.green = green;
   if (!drill && !L.fn && !green && pOn(5) && Math.random() < 0.25) w.glass = true; // Clear (v347): one word in four is glass and erodes
   w.w = measure(w);
-  if (!drill && L.phases && G.lvl.phase === L.phases.length - 1 && (G.run.grudge[text] || (G.lvl.lsExtra && G.lvl.lsExtra.has(text))))
+  if (!drill && L.phases && G.lvl.phase >= 3 && (G.run.grudge[text] || (G.lvl.lsExtra && G.lvl.lsExtra.has(text))))
     w.grudge = true;
   if (!drill && L.endless && G.lvl.gword === text) {
     w.grudge = true;
@@ -9021,11 +9101,27 @@ function spawn() {
   G.lvl.spawned++;
   return text;
 }
+// final words (nights 4, 8, 12 and Endless boss waves) fall in 1 s of reading plus the time to type them at 2/3 of the
+// night's letter rate (v353): threatening but fair, the words are harder than the night's. Never slower than a normal word.
+function finalSpeed(w) {
+  const L = G.lvl.cfg,
+    lps = L.endless
+      ? G.lvl.ew.wps * (G.lvl.ew.avg + 1)
+      : L.phases
+        ? L.phases[L.phases.length - 1].wps * (L.phases[L.phases.length - 1].avgLen + 1)
+        : L.wps * (L.avgLen + 1);
+  w.v = Math.max(w.v, 1 / (1 + (w.text.length + 1) / ((2 / 3) * lps)));
+}
 function spawnFinal(L) {
   // one long word in the level color; worth triple, and it can't finish you off
-  const text = sampleWeighted(L.mini.finals),
-    w = makeWord(text, L, false);
+  let text = sampleWeighted(L.mini.finals);
+  if (pOn(9)) {
+    const t2 = sampleWeighted(L.mini.finals); // Amber: the harder of two, final words too
+    if (amberCost(t2) > amberCost(text)) text = t2;
+  }
+  const w = makeWord(text, L, false);
   w.boss = true;
+  finalSpeed(w);
   w.amp *= 0.5;
   w.w = measure(w);
   G.words.push(w);
@@ -9060,7 +9156,7 @@ function spawnVirus(L, slot) {
 function startLevel(n, fromMenu) {
   if (n === 13) return startEndless();
   if (fromMenu) G.run = newRun(n);
-  const L = (G.run.pressure >= 3 ? LEVELS_WIDE : LEVELS)[n - 1];
+  const L = n === 12 && G.run.pressure >= 10 ? level12Am() : (G.run.pressure >= 3 ? LEVELS_WIDE : LEVELS)[n - 1];
   G.run.level = n;
   if (n > save.maxReached && !G.run.practice) {
     save.maxReached = n;
@@ -9192,7 +9288,6 @@ function beginPlay() {
   G.vfx = {};
   G.lvl.phase = 0;
   G.lvl.lullUntil = 0;
-  G.lvl.greenNext = false;
   if (G.lvl.cfg.endless) {
     G.lvl.ew = { bag: [], miss: [0, 0, 0, 0], deck: [], gn: 0 };
     endWave(1);
@@ -9381,7 +9476,7 @@ const barelyOf = (r, n) =>
   n < 12 && (r.strikesOn ? maxStrikes(r.char) - r.strikes <= 1 : r.hp > 0 && r.hp < 0.2 * maxHP());
 function deathLine(n) {
   if (n === 12 && G.lastHit && G.lastHit.w && G.lastHit.w.breath) return 'Nothing without your backspace?'; // killed by the last word (backspace locked)
-  if (n === 12 && inStand()) return 'Haunted by your own words.';
+  if (n === 12 && G.lvl && G.lvl.cfg.phases && G.lvl.phase >= 3 && !G.lvl.ascent) return 'Haunted by your own words.';
   if (G.run && G.run.sDeath) return G.run.sDeath;
   if (G.run && G.run.vDeath) return G.run.vDeath;
   const l = DEATH_LINES[n - 1];
@@ -9454,8 +9549,8 @@ function levelCleared() {
     if (L.n >= 8 && !NODMG) {
       const c = save.clr[r.char] || (save.clr[r.char] = [-1, -1]);
       let up = false;
-      if (r.pressure > c[0]) (c[0] = r.pressure), (up = true);
-      if (L.n === 12 && r.pressure > c[1]) (c[1] = r.pressure), (up = true);
+      if (r.pressure > c[0]) ((c[0] = r.pressure), (up = true));
+      if (L.n === 12 && r.pressure > c[1]) ((c[1] = r.pressure), (up = true));
       if (up) persist();
     }
   }
@@ -9483,7 +9578,7 @@ function levelCleared() {
   let presUp = false;
   if (L.n >= 8 && !NODMG && r.pressure > (save.pressure[r.char] ?? -1)) {
     save.pressure[r.char] = r.pressure;
-    presUp = r.pressure < 8;
+    presUp = r.pressure < TOP_SW;
   }
   // head start for skipped levels is paid only once the starting level is beaten
   let fnUp = false;
@@ -9871,6 +9966,8 @@ function creditLines(n) {
     'You kept up when the sky sped up.',
     'Every miss came back, and you answered every one.',
     'You trusted your fingers, and they never let you down.',
+    'Every word was the worse of two, and you took them all.',
+    'The boss saved its worst for last, and you were still there.',
   ];
   if (SW_CRED[r.pressure || 0]) add(`Played on ${PRESSURES[r.pressure][0]} switches`, SW_CRED[r.pressure]);
   if (r.strikesOn) {
@@ -9992,7 +10089,7 @@ function runTagHTML(r, noName) {
     [pn, , pc] = PRESSURES[r.pressure || 0];
   if (r.fn) return `<span class="rc" style="--c:${c.hex}">${c.name}</span>`;
   const stem = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M4 0h2v4h4v2H6v4H4V6H0V4h4z"/></svg>';
-  return `${noName ? '' : `<span class="rc" style="--c:${c.hex}">${c.name}</span>`}<span class="rs${r.pressure === 8 ? ' top' : ''}" style="--pc:${pc}">${stem}${pn} switch</span>${r.strikesOn ? '<span class="rk" title="Glass keys"><span class="gk sm"></span>Glass keys</span>' : ''}${r.practice ? '<span class="rp">Practice</span>' : ''}`;
+  return `${noName ? '' : `<span class="rc" style="--c:${c.hex}">${c.name}</span>`}<span class="rs${r.pressure >= 8 ? ' top' : ''}" style="--pc:${pc}">${stem}${pn} switch</span>${r.strikesOn ? '<span class="rk" title="Glass keys"><span class="gk sm"></span>Glass keys</span>' : ''}${r.practice ? '<span class="rp">Practice</span>' : ''}`;
 }
 // death is a moment. The field freezes on the word that killed you (red outline), the rest crumble down grey,
 // colors drain and the windows go out; on glass keys the last key cracks. Then the usual fade. Music (and Last Stand's heartbeat) stop at once.
@@ -10470,7 +10567,8 @@ function submit() {
     crWord(target.text);
     if (/[qxz]/.test(target.text)) r.cr.qxz = (r.cr.qxz || 0) + 1;
   } // run total of required words, matching what scores
-  const share = ((0.7 * POT[Lc.n - 1]) / Lc.req) * (1 + 0.1 * r.pressure);
+  // Amethyst: 12-5's words are 40 extra shares on top of night 12's usual 160, so clearing 12-4 already beats Amber (v353)
+  const share = ((0.7 * POT[Lc.n - 1]) / (Lc.am ? Lc.req - AM_N : Lc.req)) * (1 + 0.1 * r.pressure);
   if (countable(target)) {
     G.lvl.caught = (G.lvl.caught || 0) + 1;
     M.caught++;
@@ -10583,7 +10681,7 @@ const breathCost = w => {
 // night 11 and night 12 before Last Stand: the words typed there can top up the Last Stand deck
 const survivedNight = () => {
   const L = G.lvl.cfg;
-  return !L.endless && !L.fn && (L.n === 11 || (L.n === 12 && !!L.phases && (G.lvl.phase || 0) < L.phases.length - 1));
+  return !L.endless && !L.fn && (L.n === 11 || (L.n === 12 && !!L.phases && (G.lvl.phase || 0) < 3)); // phases 1-3, not Last Stand or 12-5
 };
 // how hard a whole word is on the hands (v351): the key cost above times the length, plus one-hand runs, which wear you out
 // as they grow: each letter past the second in a run on one hand adds 0.3 x (its place in the run - 2). An either-hand B breaks runs.
@@ -10946,11 +11044,16 @@ function spawnBreath() {
   const on = G.lvl.breathUsed || (G.lvl.breathUsed = new Set());
   let pool = BREATH_WORDS.filter(w => !on.has(w));
   if (!pool.length) pool = BREATH_WORDS;
-  const text = pool[Math.floor(Math.random() * pool.length)];
+  let text = pool[Math.floor(Math.random() * pool.length)];
+  if (pOn(9) && pool.length > 1) {
+    // Amber: the harder of two, the final word too (v353)
+    const t2 = pool[Math.floor(Math.random() * pool.length)];
+    if (amberCost(t2) > amberCost(text)) text = t2;
+  }
   on.add(text);
   const w = makeWord(text, G.lvl.cfg, false);
   w.breath = true;
-  w.v *= 1.0;
+  finalSpeed(w);
   w.amp *= 0.4;
   w.fx = 0.5;
   w.w = measure(w);
@@ -11207,17 +11310,22 @@ function update(dt) {
     if (ph !== G.lvl.phase && !G.words.length) {
       G.lvl.phase = ph;
       G.lvl.correct = L.phases.slice(0, ph).reduce((t, p) => t + p.n, 0);
-      G.lvl.lullUntil = G.t + 1.5;
-      G.lvl.greenNext = true;
+      G.lvl.lullUntil = 0; // no extra break: the clear-the-screen wait already is one (v353)
       G.lvl.spawnT = 0;
       SFX.clearCall();
-      if (ph === L.phases.length - 1) {
+      if (ph === 3) {
         // Last Stand: the long dark intro (standIntro in 14-backdrop), words only after the music hits
+        // Amethyst: the intro runs longer, a second (crimson) layer stacks on the bar and the 40 counts up to 80
+        Object.assign(STAND_T, L.am ? STAND_AM : STAND_BASE);
         G.lvl.surgeT = G.t;
         G.lvl.standIntro = { t0: G.t, ghosts: standGhosts() };
         G.lvl.lullUntil = G.t + STAND_T.hit + 0.5;
         G.lvl.spawnT = 0.01; // the first word waits for the lull too
         SFX.lastStand(STAND_T.hit);
+      } else if (ph === 4) {
+        // 12-5 (Amethyst): no taunt; the Last Stand song and heartbeat keep going, a crimson sky rises over the black (14-backdrop)
+        G.lvl.amT = G.t;
+        G.lvl.lsN = 0; // first word of 12-5 is a grudge word
       } else {
         banner(BOSS_TAUNT[ph], 4);
         SFX.bossPhase(ph);
@@ -11229,8 +11337,8 @@ function update(dt) {
     SI.hit = true;
     SFX.standHit();
   } // the song comes back in on the gong
-  if (!drill && L.phases && G.lvl.phase === L.phases.length - 1 && !G.lvl.ascent)
-    SFX.standHeart(Math.max(0, L.req - G.lvl.correct) / L.phases[L.phases.length - 1].n);
+  if (!drill && L.phases && G.lvl.phase >= 3 && !G.lvl.ascent)
+    SFX.standHeart(Math.min(1, Math.max(0, L.req - G.lvl.correct) / L.phases[3].n)); // Amethyst: steady through Last Stand, races through 12-5
   if (!drill && inStand()) {
     if (G.lvl.correct >= L.req && !G.lvl.solo) {
       G.lvl.solo = true;
@@ -11247,7 +11355,7 @@ function update(dt) {
   if (!drill && !G.lvl.ascent) {
     G.run.m.time += dt;
     SFX.musicRate(
-      (L.phases ? [1, 1.03, 1.06, 1.12][G.lvl.phase || 0] : L.req - G.lvl.correct <= 10 ? 1.12 : 1) *
+      (L.phases ? [1, 1.03, 1.06, 1.12, 1.12][G.lvl.phase || 0] : L.req - G.lvl.correct <= 10 ? 1.12 : 1) *
         (vOn('ritardando') ? 0.7 : 1) *
         (vOn('accelerando') ? 1.3 : 1)
     );
@@ -11260,8 +11368,7 @@ function update(dt) {
     // level 4 boss: Review phase, then the final word
     if (!G.lvl.rv && G.lvl.correct >= B4.at && !G.words.length) {
       G.lvl.rv = 1;
-      G.lvl.lullUntil = G.t + 1.5;
-      G.lvl.greenNext = true;
+      G.lvl.lullUntil = 0; // no extra break: the clear-the-screen wait already is one (v353)
       G.lvl.spawnT = 0;
       G.lvl.flashT = G.t;
       banner(B4.taunt, 3);
@@ -12401,14 +12508,73 @@ function windowsLit(n) {
     (G.death ? Math.max(0, 1 - deathE() / 0.8) : 1)
   );
 } // windows go out on death
+// 12-5 (Amethyst, v353, picked "Crimson" from the mockups): out of Last Stand's black the ruined skyline returns as a
+// black silhouette against a deep red sky that climbs from a thin band at the first word to about two thirds of the screen
+// at the last. Cold blood red, no orange, so it never reads as night 11's fire. Nothing else in the sky; no flashing, no shake.
+function drawCrimson() {
+  const L = G.lvl.cfg,
+    start = L.phases.slice(0, 4).reduce((t, p) => t + p.n, 0),
+    p = Math.max(0, Math.min(1, (G.lvl.correct - start) / L.phases[4].n)),
+    e = p * p * (3 - 2 * p),
+    a = Math.min(1, (G.t - (G.lvl.amT || 0)) / 1.5); // eases in from the black over 1.5 s
+  ctx.save();
+  ctx.globalAlpha = a;
+  const top = 1 - (0.22 + 0.45 * e),
+    gr = ctx.createLinearGradient(0, H, 0, H * top);
+  gr.addColorStop(0, `rgba(176,14,30,${0.35 + 0.5 * e})`);
+  gr.addColorStop(0.35, `rgba(120,8,22,${0.25 + 0.4 * e})`);
+  gr.addColorStop(1, 'rgba(60,0,10,0)');
+  ctx.fillStyle = gr;
+  ctx.fillRect(0, H * top, W, H * (1 - top));
+  const hi = ctx.createLinearGradient(0, H, 0, H * 0.82);
+  hi.addColorStop(0, `rgba(230,40,52,${0.1 + 0.25 * e})`);
+  hi.addColorStop(1, 'rgba(230,40,52,0)');
+  ctx.fillStyle = hi;
+  ctx.fillRect(0, H * 0.82, W, H * 0.18);
+  ctx.fillStyle = '#030001';
+  drawSkyline(ctx, true);
+  // faint red edge along the broken rooftops
+  ctx.strokeStyle = `rgba(230,50,60,${0.06 + 0.22 * e})`;
+  ctx.lineWidth = 1.2;
+  for (const bd of city()) {
+    const h = bldH(bd, true);
+    ctx.beginPath();
+    if (bd.broken) {
+      const j = bd.jag,
+        tp = H - h;
+      ctx.moveTo(bd.x, tp + j[0] * 10);
+      ctx.lineTo(bd.x + bd.w * 0.3, tp - j[1] * 14);
+      ctx.lineTo(bd.x + bd.w * 0.55, tp + j[2] * 12);
+      ctx.lineTo(bd.x + bd.w * 0.8, tp - j[3] * 8);
+      ctx.lineTo(bd.x + bd.w, tp + 6);
+    } else {
+      ctx.moveTo(bd.x, H - bd.h);
+      ctx.lineTo(bd.x + bd.w, H - bd.h);
+    }
+    ctx.stroke();
+  }
+  if (!reduced)
+    for (const em of embers) {
+      // a few red embers drifting up
+      const y = (1 - ((em.y + G.t * 0.04 * em.s) % 1)) * H,
+        x = em.x * W + Math.sin(G.t * 0.8 + em.ph) * 14;
+      ctx.globalAlpha = a * (0.2 + 0.35 * e) * (y / H);
+      ctx.fillStyle = '#ff5a4a';
+      ctx.beginPath();
+      ctx.arc(x, y, em.r, 0, 7);
+      ctx.fill();
+    }
+  ctx.restore();
+}
 function drawBackdrop(n) {
-  if (n === 12 && G.lvl && G.lvl.phase === 3) {
+  if (n === 12 && G.lvl && G.lvl.phase >= 3) {
     // final surge: plain black, faded in over a second
     const k = Math.min(1, (G.t - (G.lvl.surgeT || 0)) / 1);
     if (k < 1) ctx.drawImage(backdropLayer(n), 0, 0, W, H);
     ctx.fillStyle = `rgba(0,0,0,${k})`;
     ctx.fillRect(0, 0, W, H);
     SFX.takeEvents();
+    if (G.lvl.phase === 4) drawCrimson();
     if (G.lvl.ascent) {
       const a = Math.min(1, (G.t - G.lvl.ascent.t0) / 3);
       const g = ctx.createRadialGradient(W / 2, H * 1.05, 0, W / 2, H * 1.05, H * 1.1);
@@ -12590,7 +12756,7 @@ function drawCharStatus() {
   // Maki's shield and Arsten's clean streak: icon + number above the typing box, behind the words
   const r = G.run;
   if (!r || (r.char !== 'maki' && r.char !== 'arsten' && r.char !== 'neio')) return;
-  if (G.lvl && G.lvl.cfg.phases && G.lvl.phase === 3) return; // hidden during Last Stand
+  if (G.lvl && G.lvl.cfg.phases && G.lvl.phase >= 3) return; // hidden during Last Stand and 12-5
   const s = Math.round(Math.max(22, Math.min(30, H / 24))),
     cy = H - s * 1.6;
   if (r.char === 'neio') {
@@ -12688,7 +12854,26 @@ function drawCharStatus() {
 // Last Stand intro: the sky goes black, the drone builds over a heartbeat, the empty boss bar charges red,
 // a big 40 fades in, the taunt types itself out, then the song comes back on the gong and the words start.
 // Your own grudge words drift up faintly in the dark. Times in seconds from the start of the phase. No shaking.
-const STAND_T = { charge0: 0.6, charge1: 3.0, forty0: 2.8, forty1: 4.8, type0: 5.0, cps: 20, hit: 7.8, out: 1.2 };
+const STAND_T = {
+    charge0: 0.6,
+    charge1: 3.0,
+    forty0: 2.8,
+    forty1: 4.8,
+    type0: 5.0,
+    cps: 20,
+    hit: 7.8,
+    out: 1.2,
+    stack0: null,
+    stack1: null,
+  },
+  STAND_BASE = { ...STAND_T },
+  // Amethyst (v353): once the red layer is full and the 40 is up, a second layer stacks on the bar and the 40 counts up to 80;
+  // the taunt and the song's return move back to make room
+  STAND_AM = { ...STAND_T, stack0: 5.0, stack1: 6.2, type0: 6.4, hit: 9.2 };
+function amStacked() {
+  const SI = G.lvl && G.lvl.standIntro;
+  return !!(SI && STAND_T.stack0 != null && (SI.hit || G.t - SI.t0 >= STAND_T.stack0));
+}
 function standGhosts() {
   const d = Object.keys((G.run && G.run.grudge) || {});
   for (let i = d.length - 1; i > 0; i--) {
@@ -12767,8 +12952,8 @@ function drawStandIntro() {
 const BOSS_COLS = {
   4: ['#52d98a', '#f4c430'],
   8: ['#52d98a', '#f4c430'],
-  12: ['#62c9f2', '#52d98a', '#f4c430', '#ef6461'],
-}; // blue, green, yellow, red; blue only on level 12
+  12: ['#62c9f2', '#52d98a', '#f4c430', '#ef6461', '#a8142c'],
+}; // blue, green, yellow, red; blue only on level 12; deep crimson for 12-5 (Amethyst)
 function bossBarState() {
   const L = G.lvl.cfg,
     c = G.lvl.correct;
@@ -12819,8 +13004,10 @@ function drawBossBar() {
   if (!S) return;
   const L12 = !!L.phases,
     chg = L12 ? standCharge() : null;
-  if (L12 && S.idx === S.layers - 1 && chg != null) S.frac = chg; // Last Stand intro: the red layer charges up from empty
-  if (L12) S.layers--; // night 12 looks like three layers: yellow peels off to nothing, then red comes out of the dark
+  if (L12 && S.idx === 3 && chg != null) S.frac = chg; // Last Stand intro: the red layer charges up from empty
+  if (L12 && L.am)
+    S.layers = S.idx <= 2 ? 3 : S.idx === 3 && !amStacked() ? 3 : 5; // Amethyst: the crimson layer joins under the red during the intro
+  else if (L12) S.layers--; // night 12 looks like three layers: yellow peels off to nothing, then red comes out of the dark
   const cols = BOSS_COLS[L.n] || BOSS_COLS[12],
     colOf = i => (L.endless ? endCol(i) : i >= cols.length ? '#ef6461' : cols[i]);
   const total = S.layers - 1 - S.idx + S.frac;
@@ -12858,6 +13045,23 @@ function drawBossBar() {
   ctx.fillRect(x, y, bw * S.frac, bh);
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
   ctx.fillRect(x, y, bw * S.frac, Math.max(2, bh * 0.3)); // top sheen
+  const SI = G.lvl.standIntro;
+  if (L.am && S.idx === 3 && SI && STAND_T.stack0 != null && !SI.hit) {
+    // the second layer stacks: crimson sweeps across over the red, then the red loads back on top of it
+    const e = G.t - SI.t0,
+      k = standE(STAND_T.stack0, STAND_T.stack1, e);
+    if (k > 0 && k < 1) {
+      ctx.fillStyle = colOf(4);
+      ctx.fillRect(x, y, bw * Math.min(1, k * 2), bh);
+      if (k > 0.5) {
+        ctx.fillStyle = colOf(3);
+        ctx.fillRect(x, y, bw * (k - 0.5) * 2, bh);
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.fillRect(x, y, bw, Math.max(2, bh * 0.3));
+    }
+    if (e >= STAND_T.stack0 && !G.lvl.amCrack) G.lvl.amCrack = G.lvl.bbCrack = G.t; // flash as it lands
+  }
   const ck = G.lvl.bbCrack != null ? (G.t - G.lvl.bbCrack) / 0.5 : 1;
   if (ck < 1 && !reduced) {
     ctx.globalAlpha = 1 - ck;
@@ -12881,7 +13085,13 @@ function drawCountdown() {
   if (G.lvl.breath) return; // final word: no countdown or clear-the-screen call
   const L = G.lvl.cfg,
     left = L.req - G.lvl.correct,
-    last = L.phases && G.lvl.phase === 3; // Last Stand counts down all 40, faintly
+    last = L.phases && G.lvl.phase >= 3; // Last Stand (and 12-5) counts down all 40, faintly
+  let shown = left;
+  if (L.am && G.lvl.phase === 3 && G.lvl.standIntro && STAND_T.stack0 != null) {
+    // Amethyst intro: the 40 counts up to 80 as the second layer stacks
+    const e = G.t - G.lvl.standIntro.t0;
+    if (e < STAND_T.stack1) shown = left - AM_N + Math.round(AM_N * standE(STAND_T.stack0, STAND_T.stack1, e));
+  }
   if (L.mini && G.lvl.flashT != null) {
     const k = (G.t - G.lvl.flashT) / 0.9;
     if (k < 1 && !reduced) {
@@ -12917,8 +13127,8 @@ function drawCountdown() {
     return;
   }
   if ((left > 10 && !last) || (left <= 0 && !G.words.length)) return;
-  if (G.lvl.lastLeft !== left) {
-    G.lvl.lastLeft = left;
+  if (G.lvl.lastLeft !== shown) {
+    G.lvl.lastLeft = shown;
     G.lvl.cdT = G.t;
     if (left > 0) {
       if (left <= 10) SFX.tick(left);
@@ -12936,7 +13146,7 @@ function drawCountdown() {
     ctx.globalAlpha = last ? standFortyAlpha(0.08) : 0.15;
     if (last) ctx.fillStyle = '#ebe6d6';
     ctx.font = `800 ${Math.round(H * 0.2 * pop)}px 'Archivo',system-ui,sans-serif`;
-    ctx.fillText(String(left), W / 2, H * 0.45);
+    ctx.fillText(String(shown), W / 2, H * 0.45);
     ctx.globalAlpha = last ? 0.12 : 0.32;
     ctx.font = `600 ${Math.round(Math.max(13, H * 0.022))}px 'IBM Plex Mono',monospace`;
     if (!last) ctx.fillText(left === 1 ? 'word to go' : 'words to go', W / 2, H * 0.45 + H * 0.13);
@@ -13328,7 +13538,7 @@ function banner(txt, life = 1.8) {
 const $ = id => document.getElementById(id);
 let lastHP = 100;
 function hud() {
-  const ls = !!(G.lvl && G.lvl.cfg.phases && G.lvl.phase === 3 && G.mode === 'play');
+  const ls = !!(G.lvl && G.lvl.cfg.phases && G.lvl.phase >= 3 && G.mode === 'play'); // Last Stand and 12-5
   if (document.body.classList.contains('laststand') !== ls) document.body.classList.toggle('laststand', ls); // Last Stand: only HP bar and typing box
   const r = G.run,
     c = CHARS[r ? r.char : G.char];
@@ -13619,8 +13829,8 @@ function renderMenu() {
       })
       .join('');
   const STEM =
-    '<svg class="stem" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="silv" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#9aa4b0"/><stop offset=".55" stop-color="#e6eaef"/><stop offset="1" stop-color="#7c8692"/></linearGradient></defs><rect x="2" y="2" width="36" height="36" rx="6" class="hs"/><circle cx="20" cy="20" r="12" class="gl"/><path d="M17 9h6v8h8v6h-8v8h-6v-8H9v-6h8z" class="cr"/></svg>';
-  const pmax = Math.min(8, (save.pressure[G.char] ?? -1) + 1);
+    '<svg class="stem" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="silv" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#9aa4b0"/><stop offset=".55" stop-color="#e6eaef"/><stop offset="1" stop-color="#7c8692"/></linearGradient><linearGradient id="amb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe2b0"/><stop offset=".4" stop-color="#d9741a"/><stop offset=".52" stop-color="#ffc77a"/><stop offset="1" stop-color="#8a3f08"/></linearGradient><linearGradient id="ame" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f1e2ff"/><stop offset=".4" stop-color="#7d3fd0"/><stop offset=".52" stop-color="#cfa8ff"/><stop offset="1" stop-color="#3e1a78"/></linearGradient></defs><rect x="2" y="2" width="36" height="36" rx="6" class="hs"/><circle cx="20" cy="20" r="12" class="gl"/><path d="M17 9h6v8h8v6h-8v8h-6v-8H9v-6h8z" class="cr"/></svg>';
+  const pmax = Math.min(TOP_SW, (save.pressure[G.char] ?? -1) + 1);
   if (G.pres > pmax) G.pres = pmax;
   $('pres').innerHTML = PRESSURES.map(
     ([n, , c], i) =>
@@ -13640,7 +13850,7 @@ function renderMenu() {
       : head;
   };
   // every open switch's text (with and without the unlock line) sits in the same cell, so picking one never changes the menu's height
-  const pmaxAll = Math.max(pmax, ...Object.keys(CHARS).map(k => Math.min(8, (save.pressure[k] ?? -1) + 1)));
+  const pmaxAll = Math.max(pmax, ...Object.keys(CHARS).map(k => Math.min(TOP_SW, (save.pressure[k] ?? -1) + 1)));
   $('presDetail').innerHTML = `<div class="bstack">${Array.from({ length: pmaxAll + 1 }, (_, p) =>
     [false, true]
       .map(
@@ -14314,9 +14524,27 @@ $('devstand').onclick = () => {
   beginPlay();
   G.fx = G.fx.filter(f => f.k !== 'banner');
   const L = G.lvl.cfg;
-  G.lvl.phase = L.phases.length - 2;
-  G.lvl.correct = L.phases.slice(0, -1).reduce((t, p) => t + p.n, 0);
+  G.lvl.phase = 2;
+  G.lvl.correct = L.phases.slice(0, 3).reduce((t, p) => t + p.n, 0);
   for (const w of WORDS.slice(400, 460)) if (w.length >= 5) G.run.grudge[w] = 1;
+};
+$('devam').onclick = () => {
+  // jump straight to 12-5: a practice night 12 on Amethyst with Last Stand marked done and some made-up grudge words
+  const pr = G.practice,
+    ps = G.pres;
+  G.practice = true;
+  G.pres = TOP_SW;
+  startLevel(12, true);
+  G.practice = pr;
+  G.pres = ps;
+  beginPlay();
+  G.fx = G.fx.filter(f => f.k !== 'banner');
+  const L = G.lvl.cfg;
+  G.lvl.phase = 3;
+  G.lvl.correct = L.phases.slice(0, 4).reduce((t, p) => t + p.n, 0);
+  G.lvl.lsDeck = [];
+  G.lvl.lsMiss = new Set();
+  for (const w of WORDS.slice(400, 460)) if (w.length >= 5) (G.lvl.lsMiss.add(w), (G.run.grudge[w] = 1));
 };
 $('devlaypick').onclick = () => {
   // preview the first-launch layout pick; nothing is reset
@@ -14381,7 +14609,7 @@ $('devlaypick').onclick = () => {
     save.endOpen = true;
     save.filesOpen = true;
     save.run5 = true;
-    for (const k in CHARS) save.pressure[k] = 7;
+    for (const k in CHARS) save.pressure[k] = TOP_SW - 1; // every switch open
     persist();
     renderMenu();
     b.textContent = 'Everything unlocked';
