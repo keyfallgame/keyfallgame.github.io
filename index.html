@@ -8796,24 +8796,28 @@ function spawnBlocked() {
 }
 function rollVirus() {
   // no repeats; never 3 negatives in a row; after one negative, negatives are half as likely
+  // The history counts every roll, not every trigger, so the bad viruses Vira reads and lets fall count too (v354)
   const r = G.run;
+  const note = k => {
+    r.lastVirus = k;
+    r.negStreak = VIRUSES[k].good ? 0 : r.negStreak + 1;
+    return k;
+  };
   let pool = Object.entries(VIRUSES).filter(([k]) => k !== r.lastVirus && !(k === 'outbreak' && r.strikesOn));
   const troll = r.pressure >= 4; // Outbreak turns the anti-troll rules off
   if (!troll && r.negStreak >= 2) pool = pool.filter(([, v]) => v.good);
   const wt = ([, v]) => v.w * (!troll && !v.good && r.negStreak === 1 ? 0.5 : 1);
   let t = pool.reduce((a, e) => a + wt(e), 0) * Math.random();
   for (const e of pool) {
-    if ((t -= wt(e)) <= 0) return e[0];
+    if ((t -= wt(e)) <= 0) return note(e[0]);
   }
-  return pool[pool.length - 1][0];
+  return note(pool[pool.length - 1][0]);
 }
 function triggerVirus(k, b) {
   const v = VIRUSES[k],
     r = G.run;
-  r.lastVirus = k;
   if (v.good) r.m.vGood++;
   else r.m.vBad++;
-  r.negStreak = v.good ? 0 : r.negStreak + 1;
   G.fx = G.fx.filter(f => f.k !== 'virus'); // newest virus name replaces the old one
   G.fx.push({ k: 'virus', t: 0, life: 3, txt: v.name, sub: v.desc || '', good: v.good });
   SFX.virus(k);
