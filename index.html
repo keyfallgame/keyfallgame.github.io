@@ -8747,9 +8747,9 @@ function newRun(level) {
       bestClean: 0,
       dodged: 0,
       time: 0,
-      typeTime: 0,
-      wordStart: null,
-      chars: 0,
+      hotTime: 0, // seconds with a word on screen that can hurt you (inDanger), the WPM clock
+      hotChars: 0, // correct letters and spaces typed in those seconds
+      wordKeys: [0, 0], // keys pressed for the word in the box: [in danger, all]
       subs: 0,
       kAll: 0,
       kErr: 0,
@@ -8790,6 +8790,42 @@ function speedMul() {
 }
 function spawnMul() {
   return (vOn('ritardando') ? 0.75 : 1) * (vOn('accelerando') ? 1.15 : 1);
+}
+// How far words fall (in w.v units) between two times, given the tempo viruses running now
+function fallSpan(from, to) {
+  const V = G.vfx,
+    at = t =>
+      (V.stasis || 0) > t
+        ? 0
+        : ((V.ritardando || 0) > t ? 0.5 : 1) * ((V.accelerando || 0) > t ? 1.4 : 1) * (pOn(6) ? 1.1 : 1);
+  const cuts = [from, V.stasis, V.ritardando, V.accelerando, to]
+    .filter(t => t >= from && t <= to)
+    .sort((a, b) => a - b);
+  let d = 0;
+  for (let i = 1; i < cuts.length; i++) d += at(cuts[i - 1]) * (cuts[i] - cuts[i - 1]);
+  return d;
+}
+// Will Antibody still be on when this word lands?
+function aegisCovers(w) {
+  if (!vOn('aegis')) return false;
+  const from = w.rw ? Math.max(G.t, w.rw.t0 + REWIND_T) : G.t; // a rewinding word starts falling again after its glide
+  return (w.rw ? w.rw.to : w.p) + w.v * fallSpan(from, G.vfx.aegis) >= 1;
+}
+// v355: WPM only counts moments with a word on screen that would hurt if it landed. Viruses, vaccinated words, words
+// Antibody will block and the one word Maki's shield will block don't count (nor does a final word in Glass Keys, which breaks no key).
+// v356: a word counts once it's fully in view, or from the first letter if you start typing while it's still sliding in
+function inDanger() {
+  const r = G.run,
+    seen = G.input ? 0 : BH / (H + BH);
+  let n = 0;
+  for (const w of G.words)
+    if (w.p > 0 && w.p >= seen && !w.virus && !w.vax && !(w.boss && r.strikesOn) && !aegisCovers(w)) n++;
+  return n > (r.char === 'maki' && r.shield ? 1 : 0);
+}
+function countKey() {
+  const k = G.run.m.wordKeys;
+  if (G.danger) k[0]++;
+  k[1]++;
 }
 function spawnBlocked() {
   return vOn('stasis') || vOn('purge');
@@ -9857,7 +9893,7 @@ function creditLines(n) {
       slides.push({ kind: 'lines', title: i ? '' : title, items: out.slice(i, i + 4) });
     out = [];
   };
-  const wpm = M.typeTime > 0.5 ? M.chars / 5 / (M.typeTime / 60) : 0,
+  const wpm = runWpm(M),
     acc = keyAccuracy(M) * 100;
   slides.push({
     kind: 'stats',
@@ -10349,13 +10385,18 @@ function die(quiet) {
 function keyAccuracy(M) {
   return M.kAll ? Math.max(0, M.kAll - M.kErr) / M.kAll : 0;
 }
+// correct letters and spaces per minute in danger (see inDanger)
+function runWpm(M) {
+  return M.hotTime > 0.5 ? M.hotChars / 5 / (M.hotTime / 60) : 0;
+}
 function metricsHTML(r) {
   const M = r.m,
     rec = save.records,
     nb = {};
-  const wpm = M.typeTime > 0.5 ? M.chars / 5 / (M.typeTime / 60) : 0,
+  const wpm = runWpm(M),
     acc = keyAccuracy(M);
-  const cand = { twpm: Math.round(wpm), acc: Math.round(acc * 1000) / 10, typed: M.caught, streak: M.bestStreak };
+  // awpm: best on the v355 clock (the old twpm best left out waiting time, so it can't be compared)
+  const cand = { awpm: Math.round(wpm), acc: Math.round(acc * 1000) / 10, typed: M.caught, streak: M.bestStreak };
   if (!NODMG && !r.fn && !r.practice)
     for (const k in cand) {
       if (cand[k] > 0 && cand[k] > (rec[k] || 0)) {
@@ -10367,7 +10408,7 @@ function metricsHTML(r) {
   const tile = (k, label, val) =>
     `<div class="tile"><span class="k">${label}</span><span class="v">${val}</span>${nb[k] ? '<span class="nb">New best</span>' : ''}</div>`;
   const tiles =
-    tile('twpm', 'WPM', Math.round(wpm)) +
+    tile('awpm', 'WPM', Math.round(wpm)) +
     tile('acc', 'Accuracy', (acc * 100).toFixed(1) + '%') +
     tile('typed', 'Words typed', `${M.caught} of ${M.caught + M.dropped + (G.words || []).filter(countable).length}`) +
     /* typed out of words that came down, whole run; Words missed dropped */ tile(
@@ -10457,6 +10498,12 @@ const TYPO_MAX = 5,
   TYPO_REFILL = 4;
 const mutFree = len => (vOn('mutation') && len >= 4 ? Math.max(1, Math.floor(len / 3)) : 0);
 const typoAllow = len => mutFree(len) + (G.run && G.run.char === 'neio' ? G.run.typos : 0);
+// this night's [letters, seconds] for the credits' fastest night
+function nightWpm() {
+  const w = G.run.cr.wpm || (G.run.cr.wpm = {}),
+    n = G.lvl.cfg.n;
+  return w[n] || (w[n] = [0, 0]);
+}
 function submit() {
   const typed = G.input,
     r = G.run,
@@ -10464,17 +10511,14 @@ function submit() {
   if (!typed) return;
   G.input = '';
   if (!drill) r.cr.spaces++;
-  if (!drill && r.m.wordStart != null) {
-    const dtT = ((G.t - r.m.wordStart) * (typed.length + 1)) / typed.length;
-    r.m.typeTime += dtT;
-    r.m.wordStart = null;
-    if (!G.lvl.cfg.fn) {
-      const w = r.cr.wpm || (r.cr.wpm = {}),
-        e = w[G.lvl.cfg.n] || (w[G.lvl.cfg.n] = [0, 0]);
-      e[0] += typed.length + 1;
-      e[1] += dtT;
-    }
-  } // typing time only; scaled so the untimed first key counts too
+  // share of this word's keys pressed in danger: letters typed while nothing could hurt you stay out of WPM, like the time does
+  let hot = 0;
+  if (!drill) {
+    countKey(); // the space counts too
+    const [h, n] = r.m.wordKeys;
+    hot = h / n;
+    r.m.wordKeys = [0, 0];
+  }
   let target = null;
   for (const w of G.words) if ((w.p * H > 0 || w.rwo) && w.text === typed && (!target || w.p > target.p)) target = w;
   let errs = 0,
@@ -10518,7 +10562,8 @@ function submit() {
   M.subs++;
   M.ok++;
   M.kErr += Math.max(0, Math.max(typed.length, hitMap ? target.text.length : 0) - good); // Neio's forgiven typos (and dropped letters) still count as misses
-  M.chars += good + 1;
+  M.hotChars += (good + 1) * hot;
+  if (!G.lvl.cfg.fn) nightWpm()[0] += (good + 1) * hot;
   if (errs) M.fuzzy++;
   if (r.char === 'neio') {
     if (errs) r.typos = Math.max(0, r.typos - Math.max(0, errs - mutFree(target.text.length)));
@@ -11256,12 +11301,12 @@ function autoType(dt, L) {
       return;
     }
     G.autoT = tgt.text;
-    if (r && G.mode === 'play' && r.m.wordStart == null) r.m.wordStart = G.t;
     if (G.input.length < tgt.text.length) {
       G.input += tgt.text[G.input.length];
       if (r && G.mode === 'play') {
         r.cr.keys = (r.cr.keys || 0) + 1;
         r.m.kAll++; // counts toward keystroke accuracy like a real key press
+        countKey();
       }
     } else {
       submit();
@@ -11424,6 +11469,13 @@ function update(dt) {
         (text ? (text.length + 1) / rate : 1 / ((drill ? Math.min(wps, 0.35) : wps) * vf)) *
         (pOn(2) ? 0.6 + 0.8 * Math.random() : 1);
     } // Brown: uneven gaps, same average
+  }
+  if (!drill) {
+    G.danger = !G.dying && inDanger();
+    if (G.danger) {
+      G.run.m.hotTime += dt;
+      if (!L.fn) nightWpm()[1] += dt;
+    }
   }
   // movement
   for (let i = G.words.length - 1; i >= 0; i--) {
@@ -15438,13 +15490,13 @@ function typeLetter(c) {
   const m = G.mode;
   if (m !== 'play' && m !== 'drill') return;
   {
-    if (m === 'play' && G.run.m.wordStart == null) G.run.m.wordStart = G.t;
     if (G.input.length < 32) {
       G.input += c;
       boxTap();
       if (m === 'play') {
         G.run.cr.keys = (G.run.cr.keys || 0) + 1;
         G.run.m.kAll++;
+        countKey();
       }
     }
   }
@@ -15509,6 +15561,9 @@ try {
 } catch (e) {}
 requestAnimationFrame(frame);
 window.__kf = {
+  typeLetter,
+  runWpm,
+  inDanger,
   showCredits,
   fadeTo,
   levelCleared,
