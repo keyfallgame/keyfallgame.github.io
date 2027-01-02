@@ -4416,6 +4416,7 @@ function endlessTick() {
     if (E.boss) {
       E.phase = 'breath';
       G.lvl.breath = { next: G.t + 1.8 };
+      endVirusesBy(G.lvl.breath.next);
     } else nextWave();
   }
   if (E.phase === 'breath') {
@@ -8812,14 +8813,13 @@ function aegisCovers(w) {
   return (w.rw ? w.rw.to : w.p) + w.v * fallSpan(from, G.vfx.aegis) >= 1;
 }
 // v355: WPM only counts moments with a word on screen that would hurt if it landed. Viruses, vaccinated words, words
-// Antibody will block and the one word Maki's shield will block don't count (nor does a final word in Glass Keys, which breaks no key).
+// Antibody will block and the one word Maki's shield will block don't count.
 // v356: a word counts once it's fully in view, or from the first letter if you start typing while it's still sliding in
 function inDanger() {
   const r = G.run,
     seen = G.input ? 0 : BH / (H + BH);
   let n = 0;
-  for (const w of G.words)
-    if (w.p > 0 && w.p >= seen && !w.virus && !w.vax && !(w.boss && r.strikesOn) && !aegisCovers(w)) n++;
+  for (const w of G.words) if (w.p > 0 && w.p >= seen && !w.virus && !w.vax && !w.safe && !aegisCovers(w)) n++;
   return n > (r.char === 'maki' && r.shield ? 1 : 0);
 }
 function countKey() {
@@ -8848,6 +8848,15 @@ function rollVirus() {
     if ((t -= wt(e)) <= 0) return note(e[0]);
   }
   return note(pool[pool.length - 1][0]);
+}
+// v362: virus effects are over before a final word falls. Called when the screen is clear and the word is due at time t;
+// timers are cut short rather than zeroed so the haze thins out and the wear-off cue plays as usual
+function endVirusesBy(t) {
+  const V = G.vfx,
+    end = t - 0.3;
+  for (const k in VIRUSES) if (V[k] > end) V[k] = end;
+  if (V.phantomStart >= end) V.phantomStart = V.phantomEnd = null;
+  else if (V.phantomEnd > end) V.phantomEnd = end;
 }
 function triggerVirus(k, b) {
   const v = VIRUSES[k],
@@ -8888,9 +8897,10 @@ function triggerVirus(k, b) {
     G.fx.push({ k: 'tint', t: 0, life: 1.2, col: '#7cc8f5' });
     let i = 0; // blue wash, then each word takes its dose in turn with a ring and a glow
     for (const o of G.words) {
-      if (o.virus || o.boss || o.breath || o.vax) continue;
-      o.vax = true;
-      o.green = false;
+      if (o.virus || o.boss || o.breath || o.vax || o.safe) continue;
+      if (o.green)
+        o.safe = true; // v358: a green word stays green and keeps its 50 HP heal; it just lands safely too
+      else o.vax = true;
       o.w = measure(o);
       if (reduced) continue;
       const c = boxOf(o),
@@ -9141,7 +9151,7 @@ function spawn() {
   G.lvl.spawned++;
   return text;
 }
-// final words (nights 4, 8, 12 and Endless boss waves) fall in 1 s of reading plus the time to type them at 2/3 of the
+// night 12's and Endless boss waves' final words fall in 1 s of reading plus the time to type them at 2/3 of the
 // night's letter rate (v353): threatening but fair, the words are harder than the night's. Never slower than a normal word.
 function finalSpeed(w) {
   const L = G.lvl.cfg,
@@ -9153,7 +9163,7 @@ function finalSpeed(w) {
   w.v = Math.max(w.v, 1 / (1 + (w.text.length + 1) / ((2 / 3) * lps)));
 }
 function spawnFinal(L) {
-  // one long word in the level color; worth triple, and it can't finish you off
+  // one long word in the level color; worth triple. Since v361 a miss hurts like any word: it can kill you, or break a key in Glass Keys
   let text = sampleWeighted(L.mini.finals);
   if (pOn(9)) {
     const t2 = sampleWeighted(L.mini.finals); // Amber: the harder of two, final words too
@@ -9161,7 +9171,8 @@ function spawnFinal(L) {
   }
   const w = makeWord(text, L, false);
   w.boss = true;
-  finalSpeed(w);
+  // v362: the average final word falls twice as fast as the night's words (v361); past 1 s of reading the time scales with length
+  w.v = 1 / (1 + ((L.fall / 2 - 1) * (text.length + 1)) / (mean(L.mini.finals) + 1));
   w.amp *= 0.5;
   w.w = measure(w);
   G.words.push(w);
@@ -11328,6 +11339,7 @@ function update(dt) {
     // viruses bend the music, and timed ones chime when they wear off
     SFX.virusMusic({ haze: vOn('haze'), trem: vOn('tremolo'), stasis: vOn('stasis') });
     const was = G.vWas || (G.vWas = {});
+    let over = false; // one cue even if several end together
     for (const k of [
       'ritardando',
       'accelerando',
@@ -11341,9 +11353,10 @@ function update(dt) {
     ]) {
       const on = vOn(k);
       if (was[k] && !on && !(k === 'ritardando' && vOn('accelerando')) && !(k === 'accelerando' && vOn('ritardando')))
-        SFX.vend();
+        over = true;
       /* not when the opposite tempo virus replaced it */ was[k] = on;
     }
+    if (over) SFX.vend();
     const ph = hidden();
     if (ph && !was.ph) {
       G.vfx.phGen = (G.vfx.phGen || 0) + 1;
@@ -11427,6 +11440,7 @@ function update(dt) {
     if (G.lvl.rv === 1 && G.lvl.correct >= L.req && !G.words.length) {
       G.lvl.rv = 2;
       G.lvl.finalAt = G.t + 1.6;
+      endVirusesBy(G.lvl.finalAt);
       G.lvl.flashT = G.t;
       SFX.clearCall();
     }
@@ -11500,7 +11514,7 @@ function update(dt) {
         if (G.mode !== 'play') return;
         continue;
       } // viruses fall away harmlessly, except Vira's bad ones
-      if (w.vax) {
+      if (w.vax || w.safe) {
         popup(b, 'safe', '#7cc8f5', -10);
         continue;
       } // vaccinated words land harmlessly and don't join the Last Stand deck
@@ -11508,18 +11522,24 @@ function update(dt) {
       hitBottom(w, b);
       if (G.mode !== 'play' || G.dying) return; // a word that kills you can't also clear the level
       if (w.breath && G.lvl.breath) G.lvl.breath.next = G.t + 1.4; // the final word comes back until it's typed
+      if (w.boss) {
+        G.lvl.finalOut = false;
+        G.lvl.finalAt = G.t + 1.4;
+      } // v360: same on nights 4 and 8, whether it hit you or Maki's shield blocked it
     }
   }
   if (vOn('stasis') && G.words.length === 0) G.vfx.stasis = 0; // a clear screen ends the freeze
   if (!drill && L.endless) endlessTick();
-  else if (done && G.words.length === 0) {
+  else if (done && G.words.length === 0 && !(B4 && !G.lvl.finalOut)) {
     if (drill) {
       G.lvl.drillDone = true;
       fadeTo(beginPlay, 0.3, 0, 0.45);
     } else if (inStand()) {
       const F = G.lvl.breath;
-      if (!F) G.lvl.breath = { next: G.t + 1.8 };
-      else if (!G.lvl.finaleT) {
+      if (!F) {
+        G.lvl.breath = { next: G.t + 1.8 };
+        endVirusesBy(G.lvl.breath.next);
+      } else if (!G.lvl.finaleT) {
         if (G.t >= F.next) spawnBreath();
       } else if (!G.lvl.finaleOut && G.t >= G.lvl.finaleT + 2.6) {
         G.lvl.finaleOut = true;
@@ -11602,18 +11622,6 @@ function hitBottom(w, b) {
     r.m.dropped++;
   } // only words that got through count against the typed rate; Aegis and Maki's shield blocks don't
   r.cr.fell++;
-  if (w.boss) {
-    const dmg = r.strikesOn
-      ? 0
-      : Math.max(0, Math.min(Math.round(w.text.length * BASE_DMG * CHARS[r.char].dmg * 2), r.hp - 1));
-    r.hp -= dmg;
-    G.lvl.dmgTaken += dmg;
-    SFX.hurt();
-    G.fx.push({ k: 'edge', t: 0, life: 0.6 });
-    popup(b, dmg ? '−' + fmt(dmg) : 'missed it', '#ef6461', -10);
-    if (dmg) flashHP('hurt');
-    return;
-  } // level 4's final word hurts but never ends the run
   if (r.strikesOn) {
     strike(b);
     return;
